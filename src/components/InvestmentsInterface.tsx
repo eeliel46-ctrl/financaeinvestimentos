@@ -135,7 +135,7 @@ export const InvestmentsInterface = () => {
             }
         } catch (error) {
             console.error("Error fetching investments:", error);
-            toast.error("Erro ao carregar investimentos");
+            toast.error(error instanceof Error ? error.message : "Erro ao carregar investimentos");
         } finally {
             setLoading(false);
         }

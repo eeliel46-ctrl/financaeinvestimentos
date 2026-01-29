@@ -103,8 +103,10 @@ serve(async (req) => {
 
     } catch (error: any) {
         console.error("Edge Function Error:", error);
+        // Return 200 with error details so the client can read the message
+        // instead of getting a generic "non-2xx status code" error.
         return new Response(JSON.stringify({ error: error.message }), {
-            status: 500, // Returning 500 to indicate server error clearly
+            status: 200,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
     }

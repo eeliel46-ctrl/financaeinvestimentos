@@ -13,6 +13,12 @@ export const pluggyService = {
             console.warn("If you receive 'Edge Function returned a non-2xx status code', typically it means the Function crashed or missing environment variables (PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET). Check Supabase Dashboard > Edge Functions > Logs.");
             throw error;
         }
+
+        if (data && data.error) {
+            console.error(`Pluggy Service Application Error (${action}):`, data.error);
+            throw new Error(data.error);
+        }
+
         return data;
     },
 
