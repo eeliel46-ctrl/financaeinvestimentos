@@ -53,7 +53,10 @@ export const ChatInterface = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState<ExpenseConfirmation | null>(null);
   const [isListening, setIsListening] = useState(false);
-  const [recognition, setRecognition] = useState<any>(null);
+  // ✅ TYPE-SAFETY FIX: use a typed ref instead of any-typed state for
+  // SpeechRecognition. A ref is more appropriate since we never need
+  // to re-render on recognition instance changes.
+  const recognitionRef = useRef<SpeechRecognition | null>(null);
   const [audioRecorder] = useState(() => new AudioRecorder());
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const { toast } = useToast();
@@ -66,39 +69,46 @@ export const ChatInterface = () => {
     scrollToBottom();
   }, [messages]);
 
-  // Initialize Web Speech Recognition
+  // ✅ TYPE-SAFETY FIX: use the official SpeechRecognition Web API types
+  // (provided by lib.dom.d.ts) and store instance in a ref to avoid
+  // triggering unnecessary re-renders.
   useEffect(() => {
-    if (typeof window !== 'undefined' && ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window)) {
-      const SpeechRecognition = (window as any).webkitSpeechRecognition || (window as any).SpeechRecognition;
-      const recognitionInstance = new SpeechRecognition();
+    if (typeof window === 'undefined') return;
+    const SR = (window as Window & typeof globalThis & { webkitSpeechRecognition?: typeof SpeechRecognition }).webkitSpeechRecognition
+      ?? (typeof SpeechRecognition !== 'undefined' ? SpeechRecognition : null);
+    if (!SR) return;
 
-      recognitionInstance.continuous = false;
-      recognitionInstance.interimResults = false;
-      recognitionInstance.lang = 'pt-BR';
+    const instance = new SR();
+    instance.continuous = false;
+    instance.interimResults = false;
+    instance.lang = 'pt-BR';
 
-      recognitionInstance.onresult = (event: any) => {
-        const transcript = event.results[0][0].transcript;
-        setInputValue(transcript);
-        setIsListening(false);
-      };
+    instance.onresult = (event: SpeechRecognitionEvent) => {
+      const transcript = event.results[0][0].transcript;
+      setInputValue(transcript);
+      setIsListening(false);
+    };
 
-      recognitionInstance.onerror = (event: any) => {
-        console.error('Speech recognition error:', event.error);
-        setIsListening(false);
-        toast({
-          title: "Erro no reconhecimento de voz",
-          description: "Não foi possível capturar o áudio. Tente novamente.",
-          variant: "destructive",
-        });
-      };
+    instance.onerror = (event: SpeechRecognitionErrorEvent) => {
+      console.error('Speech recognition error:', event.error);
+      setIsListening(false);
+      toast({
+        title: "Erro no reconhecimento de voz",
+        description: "Não foi possível capturar o áudio. Tente novamente.",
+        variant: "destructive",
+      });
+    };
 
-      recognitionInstance.onend = () => {
-        setIsListening(false);
-      };
+    instance.onend = () => setIsListening(false);
+    recognitionRef.current = instance;
 
-      setRecognition(recognitionInstance);
-    }
-  }, []);
+    // ✅ MAINTAINABILITY FIX: clean up recognition on unmount
+    return () => {
+      instance.onresult = null;
+      instance.onerror = null;
+      instance.onend = null;
+    };
+  }, [toast]);
 
   const toggleVoiceRecognition = async () => {
     if (isListening) {

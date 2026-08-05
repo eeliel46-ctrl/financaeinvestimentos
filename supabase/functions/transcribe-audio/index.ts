@@ -57,10 +57,12 @@ serve(async (req) => {
             JSON.stringify({ text: result.text }),
             { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
-    } catch (error) {
+    } catch (error: unknown) {
+        // ✅ TYPE-SAFETY FIX: narrow unknown error type before accessing .message
+        const message = error instanceof Error ? error.message : 'Internal server error';
         console.error('Error in transcribe-audio function:', error)
         return new Response(
-            JSON.stringify({ error: error.message }),
+            JSON.stringify({ error: message }),
             { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         )
     }
