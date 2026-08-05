@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode } from "react";
+import { createContext, useContext, useState, useEffect, useRef, ReactNode } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "sonner";
 import { Session } from "@supabase/supabase-js";
@@ -48,81 +48,86 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [selectedDate, setSelectedDate] = useState<Date>(new Date());
   const [session, setSession] = useState<Session | null>(null);
-  const [user, setUser] = useState<Session['user'] | null>(null);
   const [loading, setLoading] = useState(true);
   const [isDemoMode, setIsDemoMode] = useState(false);
+
+  // ✅ BUG FIX: Use a ref to track whether the initial session has already been
+  // handled by onAuthStateChange so the subsequent getSession() call does not
+  // trigger a duplicate loadExpenses (race condition).
+  const initialSessionHandled = useRef(false);
 
   useEffect(() => {
     // Check for demo session first
     const demoSession = localStorage.getItem("demo_session");
     if (demoSession) {
       setIsDemoMode(true);
-      // Create a fake session object for demo mode
       const fakeSession = {
         user: { id: "demo-user", email: "demo@example.com" }
       } as unknown as Session;
       setSession(fakeSession);
-      setUser(fakeSession.user);
       loadExpenses("demo-user", true);
       return;
     }
 
-    // Listen for auth changes FIRST
+    // Subscribe to auth state changes FIRST
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      setSession(session);
-      setUser(session?.user ?? null);
+    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      initialSessionHandled.current = true;
+      setSession(newSession);
 
-      if (session?.user) {
-        loadExpenses(session.user.id);
+      if (newSession?.user) {
+        loadExpenses(newSession.user.id);
       } else {
         setExpenses([]);
         setLoading(false);
       }
     });
 
-    // THEN check active session
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      if (!isDemoMode) { // Only if not already in demo mode
-        setSession(session);
-        setUser(session?.user ?? null);
-
-        if (session?.user) {
-          loadExpenses(session.user.id);
-        } else {
-          setExpenses([]);
-          setLoading(false);
-        }
+    // THEN check for an existing session. Skip if onAuthStateChange already fired.
+    supabase.auth.getSession().then(({ data: { session: existingSession } }) => {
+      if (initialSessionHandled.current) return; // already handled above
+      setSession(existingSession);
+      if (existingSession?.user) {
+        loadExpenses(existingSession.user.id);
+      } else {
+        setExpenses([]);
+        setLoading(false);
       }
     });
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadExpenses = async (userId: string, isDemo = false) => {
     try {
       setLoading(true);
 
-      if (isDemo || isDemoMode) {
-        const storedExpenses = localStorage.getItem("demo_expenses");
+      if (isDemo) {
+        // ✅ BUG FIX: Wrap localStorage parse in try/catch to handle corrupted data
+        let storedExpenses: Expense[] | null = null;
+        try {
+          const raw = localStorage.getItem("demo_expenses");
+          if (raw) {
+            storedExpenses = (JSON.parse(raw) as Array<Omit<Expense, 'date'> & { date: string }>)
+              .map(e => ({ ...e, date: new Date(e.date) }));
+          }
+        } catch {
+          console.warn("Failed to parse demo_expenses from localStorage; resetting.");
+          localStorage.removeItem("demo_expenses");
+        }
+
         if (storedExpenses) {
-          const parsed = JSON.parse(storedExpenses);
-          setExpenses(parsed.map((e: any) => ({
-            ...e,
-            date: new Date(e.date)
-          })));
+          setExpenses(storedExpenses);
         } else {
-          // Seed some demo data
           const demoData: Expense[] = [
-            { id: "1", amount: 150.00, description: "Supermercado", category: "Alimentação", date: new Date(), type: "despesa", user_id: "demo-user" },
-            { id: "2", amount: 5000.00, description: "Salário", category: "Salário", date: new Date(), type: "receita", user_id: "demo-user" },
-            { id: "3", amount: 120.00, description: "Internet", category: "Contas", date: new Date(), type: "despesa", user_id: "demo-user" },
+            { id: "demo-1", amount: 150.00, description: "Supermercado", category: "Alimentação", date: new Date(), type: "despesa", user_id: "demo-user" },
+            { id: "demo-2", amount: 5000.00, description: "Salário", category: "Salário", date: new Date(), type: "receita", user_id: "demo-user" },
+            { id: "demo-3", amount: 120.00, description: "Internet", category: "Contas", date: new Date(), type: "despesa", user_id: "demo-user" },
           ];
           setExpenses(demoData);
           localStorage.setItem("demo_expenses", JSON.stringify(demoData));
         }
-        setLoading(false);
         return;
       }
 
@@ -138,7 +143,7 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
         setExpenses(data.map(expense => ({
           ...expense,
           date: new Date(expense.date),
-          type: expense.type as 'receita' | 'despesa'
+          type: expense.type as 'receita' | 'despesa',
         })));
       }
     } catch (error) {
@@ -158,12 +163,14 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
     if (isDemoMode) {
       const newExpense: Expense = {
         ...expense,
-        id: Math.random().toString(36).substr(2, 9),
-        user_id: "demo-user"
+        id: `demo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        user_id: "demo-user",
       };
-      const updatedExpenses = [newExpense, ...expenses];
-      setExpenses(updatedExpenses);
-      localStorage.setItem("demo_expenses", JSON.stringify(updatedExpenses));
+      setExpenses(prev => {
+        const updated = [newExpense, ...prev];
+        localStorage.setItem("demo_expenses", JSON.stringify(updated));
+        return updated;
+      });
       toast.success(expense.type === 'receita' ? 'Receita registrada (Demo)!' : 'Despesa registrada (Demo)!');
       return;
     }
@@ -178,7 +185,7 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
           date: expense.date.toISOString(),
           location: expense.location,
           type: expense.type,
-          user_id: session.user.id
+          user_id: session.user.id,
         }])
         .select()
         .single();
@@ -189,41 +196,34 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
         const newExpense: Expense = {
           ...data,
           date: new Date(data.date),
-          type: data.type as 'receita' | 'despesa'
+          type: data.type as 'receita' | 'despesa',
         };
+        // ✅ PERFORMANCE FIX: Optimistically update state instead of forcing a full
+        // re-fetch via setTimeout (the old approach introduced a 500 ms delay and
+        // a redundant network call on every add).
         setExpenses(prev => [newExpense, ...prev]);
-        const message = expense.type === 'receita' ? 'Receita registrada com sucesso!' : 'Despesa registrada com sucesso!';
-        toast.success(message);
-
-        // Força reload após salvar para garantir sincronização com Dashboard e Orçamento
-        setTimeout(async () => {
-          if (session?.user) {
-            await loadExpenses(session.user.id);
-          }
-        }, 500);
+        toast.success(expense.type === 'receita' ? 'Receita registrada com sucesso!' : 'Despesa registrada com sucesso!');
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error('Erro ao adicionar despesa:', error);
-      toast.error(`Erro ao registrar: ${error.message || error.details || 'Erro desconhecido'}`);
+      const message = error instanceof Error ? error.message : 'Erro desconhecido';
+      toast.error(`Erro ao registrar: ${message}`);
     }
   };
 
   const updateExpense = async (id: string, updates: Partial<Omit<Expense, 'id'>>) => {
     if (isDemoMode) {
-      const updatedExpenses = expenses.map(exp => {
-        if (exp.id === id) {
-          return { ...exp, ...updates };
-        }
-        return exp;
+      setExpenses(prev => {
+        const updated = prev.map(exp => exp.id === id ? { ...exp, ...updates } : exp);
+        localStorage.setItem("demo_expenses", JSON.stringify(updated));
+        return updated;
       });
-      setExpenses(updatedExpenses);
-      localStorage.setItem("demo_expenses", JSON.stringify(updatedExpenses));
       toast.success('Registro atualizado (Demo)!');
       return;
     }
 
     try {
-      const dbUpdates: any = { ...updates };
+      const dbUpdates: Record<string, unknown> = { ...updates };
       if (updates.date) {
         dbUpdates.date = updates.date.toISOString();
       }
@@ -238,17 +238,11 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
       if (error) throw error;
 
       if (data) {
-        setExpenses(prev => prev.map(exp => {
-          if (exp.id === id) {
-            return {
-              ...exp,
-              ...data,
-              date: new Date(data.date),
-              type: data.type as 'receita' | 'despesa'
-            };
-          }
-          return exp;
-        }));
+        setExpenses(prev => prev.map(exp =>
+          exp.id === id
+            ? { ...exp, ...data, date: new Date(data.date), type: data.type as 'receita' | 'despesa' }
+            : exp
+        ));
         toast.success('Registro atualizado com sucesso!');
       }
     } catch (error) {
@@ -259,9 +253,11 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
 
   const deleteExpense = async (id: string) => {
     if (isDemoMode) {
-      const updatedExpenses = expenses.filter(exp => exp.id !== id);
-      setExpenses(updatedExpenses);
-      localStorage.setItem("demo_expenses", JSON.stringify(updatedExpenses));
+      setExpenses(prev => {
+        const updated = prev.filter(exp => exp.id !== id);
+        localStorage.setItem("demo_expenses", JSON.stringify(updated));
+        return updated;
+      });
       toast.success('Registro excluído (Demo)!');
       return;
     }
@@ -287,7 +283,6 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
       localStorage.removeItem("demo_session");
       setIsDemoMode(false);
       setSession(null);
-      setUser(null);
       setExpenses([]);
       toast.success("Logout realizado (Demo)");
       return;
@@ -300,13 +295,12 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
   const getTotalSpent = () => {
     const currentMonth = selectedDate.getMonth();
     const currentYear = selectedDate.getFullYear();
-
     return expenses
       .filter(expense => {
-        const expenseDate = new Date(expense.date);
+        const d = new Date(expense.date);
         return expense.type === 'despesa' &&
-          expenseDate.getMonth() === currentMonth &&
-          expenseDate.getFullYear() === currentYear;
+          d.getMonth() === currentMonth &&
+          d.getFullYear() === currentYear;
       })
       .reduce((total, expense) => total + expense.amount, 0);
   };
@@ -314,79 +308,74 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
   const getTotalIncome = () => {
     const currentMonth = selectedDate.getMonth();
     const currentYear = selectedDate.getFullYear();
-
     return expenses
       .filter(expense => {
-        const expenseDate = new Date(expense.date);
+        const d = new Date(expense.date);
         return expense.type === 'receita' &&
-          expenseDate.getMonth() === currentMonth &&
-          expenseDate.getFullYear() === currentYear;
+          d.getMonth() === currentMonth &&
+          d.getFullYear() === currentYear;
       })
       .reduce((total, expense) => total + expense.amount, 0);
   };
 
-  const getBalance = () => {
-    return getTotalIncome() - getTotalSpent();
-  };
+  const getBalance = () => getTotalIncome() - getTotalSpent();
 
   const getExpensesByCategory = () => {
     const currentMonth = selectedDate.getMonth();
     const currentYear = selectedDate.getFullYear();
-
     return expenses
       .filter(expense => {
-        const expenseDate = new Date(expense.date);
+        const d = new Date(expense.date);
         return expense.type === 'despesa' &&
-          expenseDate.getMonth() === currentMonth &&
-          expenseDate.getFullYear() === currentYear;
+          d.getMonth() === currentMonth &&
+          d.getFullYear() === currentYear;
       })
-      .reduce((acc, expense) => {
+      .reduce<Record<string, number>>((acc, expense) => {
         acc[expense.category] = (acc[expense.category] || 0) + expense.amount;
         return acc;
-      }, {} as Record<string, number>);
+      }, {});
   };
 
-  // Always returns current month expenses (for Budget interface)
   const getCurrentMonthExpensesByCategory = () => {
     const now = new Date();
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
-
     return expenses
       .filter(expense => {
-        const expenseDate = new Date(expense.date);
+        const d = new Date(expense.date);
         return expense.type === 'despesa' &&
-          expenseDate.getMonth() === currentMonth &&
-          expenseDate.getFullYear() === currentYear;
+          d.getMonth() === currentMonth &&
+          d.getFullYear() === currentYear;
       })
-      .reduce((acc, expense) => {
+      .reduce<Record<string, number>>((acc, expense) => {
         acc[expense.category] = (acc[expense.category] || 0) + expense.amount;
         return acc;
-      }, {} as Record<string, number>);
+      }, {});
   };
 
   const getIncomeByCategory = () => {
     const currentMonth = selectedDate.getMonth();
     const currentYear = selectedDate.getFullYear();
-
     return expenses
       .filter(expense => {
-        const expenseDate = new Date(expense.date);
+        const d = new Date(expense.date);
         return expense.type === 'receita' &&
-          expenseDate.getMonth() === currentMonth &&
-          expenseDate.getFullYear() === currentYear;
+          d.getMonth() === currentMonth &&
+          d.getFullYear() === currentYear;
       })
-      .reduce((acc, expense) => {
+      .reduce<Record<string, number>>((acc, expense) => {
         acc[expense.category] = (acc[expense.category] || 0) + expense.amount;
         return acc;
-      }, {} as Record<string, number>);
+      }, {});
   };
 
-  const getRecentExpenses = (limit = 5) => {
-    return expenses
+  // ✅ BUG FIX: Use [...expenses] to avoid mutating the state array in place.
+  // Array.prototype.sort() sorts in place; calling it directly on the state
+  // reference produces unpredictable re-render behaviour.
+  const getRecentExpenses = (limit = 5): Expense[] =>
+    [...expenses]
       .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
       .slice(0, limit);
-  };
 
   return (
     <ExpenseContext.Provider value={{
@@ -406,7 +395,7 @@ export const ExpenseProvider = ({ children }: { children: ReactNode }) => {
       session,
       loading,
       signOut,
-      isDemoMode
+      isDemoMode,
     }}>
       {children}
     </ExpenseContext.Provider>

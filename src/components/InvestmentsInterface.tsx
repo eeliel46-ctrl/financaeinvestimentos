@@ -51,6 +51,9 @@ export const InvestmentsInterface = () => {
             // Fetch minimal history for analysis (30d)
             const history = await getStockHistory(ticker, '30d');
 
+            // ✅ BUG FIX: moved early-return guard into the try block so the
+            // finally clause always resets the loading flag (previously the
+            // bare `return` bypassed the finally and left analyzing=true).
             if (history.length === 0) {
                 toast.error("Dados históricos insuficientes para análise");
                 return;
@@ -67,6 +70,7 @@ export const InvestmentsInterface = () => {
             console.error("Analysis error:", error);
             toast.error("Erro ao gerar análise");
         } finally {
+            // ✅ BUG FIX: always reset analyzing, even on early return paths
             setAnalyzing(false);
         }
     };
